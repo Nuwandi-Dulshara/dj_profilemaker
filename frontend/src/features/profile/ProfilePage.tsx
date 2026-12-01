@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { User, Lock, Settings, ChevronRight, Save, LogOut, Mail, Phone, MapPin, Linkedin, Github, Globe, Shield, AlertTriangle } from 'lucide-react';
+import { User, Lock, Settings, ChevronRight, Save, LogOut, Shield, AlertTriangle } from 'lucide-react';
 import { api } from '../../services/api';
 import { useSession } from '../auth/AuthProvider';
 import { useWorkspace } from '../dashboard/data';
