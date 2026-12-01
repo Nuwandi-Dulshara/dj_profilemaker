@@ -14,7 +14,7 @@ A modern, professional CV and cover letter builder built with React, TypeScript,
 
 ## Tech Stack
 
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router
 - **Backend**: Django 5, Django REST Framework, PostgreSQL
 - **Document Engine**: Shared React components for CV and cover letter rendering
 - **Export**: PDF and DOCX generation
@@ -54,9 +54,11 @@ python -m venv .venv # only if the virtual environment does not exist
 cd frontend
 npm test
 npm run build
+npm run test:e2e
+cd ..
 
 # Backend tests
-.\.venv\Scripts\python.exe backend/manage.py test accounts --noinput
+.\.venv\Scripts\python.exe backend/manage.py test accounts workspace --noinput
 .\.venv\Scripts\python.exe backend/manage.py makemigrations --check --dry-run
 ```
 
@@ -83,7 +85,7 @@ npm run build
 Copy `.env.example` to `.env` and configure:
 
 - `DJANGO_SECRET_KEY` - Random secret key (32+ characters)
-- `DATABASE_URL` - PostgreSQL connection string
+- `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` - PostgreSQL connection settings
 - `TERMS_URL` - Terms of service URL
 - `PRIVACY_URL` - Privacy policy URL
 - `POLICY_VERSION` - Policy version identifier
