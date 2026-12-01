@@ -1,11 +1,18 @@
-# Local verification artifacts
-backend/.playwright/
-frontend/.npm-cache/
-artifacts/
-
-# Regenerable Python tooling output
+node_modules/
+.npm-cache/
+dist/
+.venv/
 __pycache__/
 *.py[cod]
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
 .pytest_cache/
 .coverage
-htmlcov/
+private-media/
+.local-postgres/
+*.log
+.superpowers/
+.worktrees/

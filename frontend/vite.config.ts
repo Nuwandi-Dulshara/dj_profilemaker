@@ -1,12 +1,9 @@
-import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
-import { fileURLToPath } from 'node:url'
+import { defineConfig } from 'vitest/config';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
-// https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
-  server: {
-    proxy: { '/api': process.env.VITE_API_PROXY || 'http://127.0.0.1:8000', '/media': process.env.VITE_API_PROXY || 'http://127.0.0.1:8000' },
-    fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] },
-  },
-})
+  plugins: [react(), tailwindcss()],
+  server: { proxy: { '/api': process.env.STUDIO_API_TARGET || 'http://127.0.0.1:8000' } },
+  test: { environment: 'jsdom', setupFiles: './src/test/setup.ts', include: ['src/**/*.test.{ts,tsx}'] },
+});

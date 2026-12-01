@@ -1,68 +1,59 @@
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
-from django.contrib.auth.models import User
-from django.contrib.auth import authenticate
-from rest_framework.authtoken.models import Token
+
+User = get_user_model()
 
 
 class UserSerializer(serializers.ModelSerializer):
-    name = serializers.CharField(source="first_name", read_only=True)
-
     class Meta:
         model = User
-        fields = ["id", "username", "email", "name"]
+        fields = ['id', 'email', 'first_name', 'last_name']
 
 
-class RegisterSerializer(serializers.Serializer):
-    name = serializers.CharField(max_length=150, required=True)
-    email = serializers.EmailField(required=True)
-    password = serializers.CharField(write_only=True, min_length=8)
+class EmailSerializer(serializers.Serializer):
+    email = serializers.EmailField(max_length=254)
 
     def validate_email(self, value):
-        cleaned_email = value.strip().lower()
-        if User.objects.filter(email__iexact=cleaned_email).exists():
-            raise serializers.ValidationError("An account with this email address already exists.")
-        return cleaned_email
-
-    def create(self, validated_data):
-        email = validated_data["email"].strip().lower()
-        name = validated_data["name"].strip()
-        password = validated_data["password"]
-
-        # Use email as username or derive unique username
-        username = email
-        user = User.objects.create_user(
-            username=username,
-            email=email,
-            first_name=name,
-            password=password
-        )
-        token, _ = Token.objects.get_or_create(user=user)
-        return user, token
+        return value.strip().lower()
 
 
-class LoginSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=True)
-    password = serializers.CharField(write_only=True, required=True)
+class PasswordSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=1024)
+    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=1024)
 
     def validate(self, attrs):
-        email = attrs.get("email", "").strip().lower()
-        password = attrs.get("password")
-
-        # In Django User, username might equal email
-        user = None
+        if attrs['password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({'confirm_password': ['Passwords must match.']})
         try:
-            user_obj = User.objects.get(email__iexact=email)
-            user = authenticate(username=user_obj.username, password=password)
-        except User.DoesNotExist:
-            user = None
-
-        if not user:
-            raise serializers.ValidationError("Invalid email or password.")
-
-        if not user.is_active:
-            raise serializers.ValidationError("This user account is disabled.")
-
-        token, _ = Token.objects.get_or_create(user=user)
-        attrs["user"] = user
-        attrs["token"] = token
+            validate_password(attrs['password'], self.context.get('user') or User(email=attrs.get('email', ''), first_name=attrs.get('first_name', ''), last_name=attrs.get('last_name', '')))
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({'password': exc.messages}) from exc
         return attrs
+
+
+class RegisterSerializer(PasswordSerializer, EmailSerializer):
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150)
+    accept_policies = serializers.BooleanField()
+    policy_version = serializers.CharField(max_length=100)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if not attrs['accept_policies'] or attrs['policy_version'] != settings.POLICY_VERSION:
+            raise serializers.ValidationError({'accept_policies': ['Accept the current Terms and Privacy Policy.']})
+        if User.objects.filter(email__iexact=attrs['email']).exists():
+            raise serializers.ValidationError({'email': ['Unable to register with these details. Try signing in or resetting your password.']})
+        return attrs
+
+
+class LoginSerializer(EmailSerializer):
+    password = serializers.CharField(trim_whitespace=False, max_length=1024)
+    remember_me = serializers.BooleanField(default=False)
+
+
+class ResetSerializer(PasswordSerializer):
+    uid = serializers.CharField(max_length=128)
+    token = serializers.CharField(max_length=256)

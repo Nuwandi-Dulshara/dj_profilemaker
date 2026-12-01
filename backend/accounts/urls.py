@@ -1,26 +1,16 @@
 from django.urls import path
-from .views import (
-    RegisterView,
-    LoginView,
-    LogoutView,
-    MeView,
-    SettingsUpdateView,
-    ForgotPasswordView,
-    ResetPasswordView,
-    ResendVerificationView,
-    CsrfView, BrowserLoginView, BrowserRegisterView,
-)
+from . import views
 
 urlpatterns = [
-    path("csrf/", CsrfView.as_view(), name="auth-csrf"),
-    path("session/login/", BrowserLoginView.as_view(), name="session-login"),
-    path("session/register/", BrowserRegisterView.as_view(), name="session-register"),
-    path("register/", RegisterView.as_view(), name="auth-register"),
-    path("login/", LoginView.as_view(), name="auth-login"),
-    path("logout/", LogoutView.as_view(), name="auth-logout"),
-    path("me/", MeView.as_view(), name="auth-me"),
-    path("settings/", SettingsUpdateView.as_view(), name="auth-settings"),
-    path("forgot-password/", ForgotPasswordView.as_view(), name="auth-forgot-password"),
-    path("reset-password/", ResetPasswordView.as_view(), name="auth-reset-password"),
-    path("resend-verification/", ResendVerificationView.as_view(), name="auth-resend-verification"),
+    path('csrf/', views.CsrfView.as_view()),
+    path('config/', views.ConfigView.as_view()),
+    path('me/', views.MeView.as_view()),
+    path('register/', views.RegisterView.as_view()),
+    path('login/', views.LoginView.as_view()),
+    path('logout/', views.LogoutView.as_view()),
+    path('password-reset/', views.PasswordResetView.as_view()),
+    path('password-reset/confirm/', views.PasswordResetConfirmView.as_view()),
+    path('profile/', views.ProfileView.as_view()),
+    path('profile/change-password/', views.ChangePasswordView.as_view()),
+    path('preferences/', views.PreferencesView.as_view()),
 ]

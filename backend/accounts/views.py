@@ -1,239 +1,236 @@
-from django.contrib.auth.models import User
-from django.contrib.auth.hashers import check_password
+from urllib.parse import urlparse
+import logging
+from smtplib import SMTPException
+from django.conf import settings
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
-from rest_framework import status
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticated
-from .serializers import RegisterSerializer, LoginSerializer, UserSerializer
-from django.contrib.auth import login as session_login, logout as session_logout, update_session_auth_hash
+from django.db import IntegrityError, transaction
 from django.middleware.csrf import get_token
+from django.utils import timezone
 from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.cache import never_cache
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from .serializers import EmailSerializer, LoginSerializer, RegisterSerializer, ResetSerializer, UserSerializer
+from .throttles import AuthThrottle
+
+User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
-@method_decorator(ensure_csrf_cookie, name="dispatch")
-class CsrfView(APIView):
+def policies_available():
+    return bool(settings.POLICY_VERSION and all(urlparse(url).scheme in ('https', 'http') and urlparse(url).netloc for url in [settings.TERMS_URL, settings.PRIVACY_URL]))
+
+
+@method_decorator(csrf_protect, name='dispatch')
+@method_decorator(never_cache, name='dispatch')
+class PublicAuthView(APIView):
     permission_classes = [AllowAny]
-    authentication_classes = []
 
+
+@method_decorator(csrf_protect, name='dispatch')
+@method_decorator(never_cache, name='dispatch')
+class PrivateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+
+class CsrfView(PublicAuthView):
     def get(self, request):
-        response = Response({"csrfToken": get_token(request)})
-        response["Cache-Control"] = "no-store"
-        return response
+        return Response({'csrfToken': get_token(request)})
 
 
-@method_decorator(csrf_protect, name="dispatch")
-class BrowserLoginView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-    serializer_class = LoginSerializer
-
-    def post(self, request):
-        serializer = self.serializer_class(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        if self.serializer_class is RegisterSerializer:
-            user, _ = serializer.save()
-        else:
-            user = serializer.validated_data["user"]
-        session_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-        response = Response({"status": "success", "user": UserSerializer(user).data})
-        response["Cache-Control"] = "no-store"
-        return response
+class ConfigView(PublicAuthView):
+    def get(self, request):
+        return Response({'registration_enabled': policies_available(), 'terms_url': settings.TERMS_URL, 'privacy_url': settings.PRIVACY_URL, 'policy_version': settings.POLICY_VERSION, 'development_email': settings.EMAIL_BACKEND != 'django.core.mail.backends.smtp.EmailBackend'})
 
 
-class BrowserRegisterView(BrowserLoginView):
-    serializer_class = RegisterSerializer
+class MeView(PublicAuthView):
+    def get(self, request):
+        return Response({'user': UserSerializer(request.user).data if request.user.is_authenticated else None})
 
 
-class RegisterView(APIView):
-    permission_classes = [AllowAny]
+class RegisterView(PublicAuthView):
+    throttle_classes = [AuthThrottle]
+    rate_limit = (20, 3600)
 
     def post(self, request):
+        if not policies_available():
+            return Response({'detail': 'Registration is unavailable until published policies are configured.'}, status=503)
         serializer = RegisterSerializer(data=request.data)
-        if serializer.is_valid():
-            user, token = serializer.save()
-            return Response(
-                {
-                    "status": "success",
-                    "message": "Account created successfully.",
-                    "token": token.key,
-                    "user": UserSerializer(user).data,
-                },
-                status=status.HTTP_201_CREATED,
-            )
-        return Response(
-            {
-                "status": "error",
-                "errors": serializer.errors,
-            },
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(email=data['email'], password=data['password'], first_name=data['first_name'], last_name=data['last_name'], accepted_policy_at=timezone.now(), accepted_policy_version=data['policy_version'])
+        except IntegrityError:
+            return Response({'email': ['Unable to register with these details. Try signing in or resetting your password.']}, status=400)
+        login(request, user)
+        request.session.set_expiry(0)
+        return Response({'user': UserSerializer(user).data}, status=201)
 
 
-class LoginView(APIView):
-    permission_classes = [AllowAny]
+class LoginView(PublicAuthView):
+    throttle_classes = [AuthThrottle]
+    rate_limit = (10, 300)
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
-        if serializer.is_valid():
-            user = serializer.validated_data["user"]
-            token = serializer.validated_data["token"]
-            return Response(
-                {
-                    "status": "success",
-                    "message": "Logged in successfully.",
-                    "token": token.key,
-                    "user": UserSerializer(user).data,
-                },
-                status=status.HTTP_200_OK,
-            )
-        return Response(
-            {
-                "status": "error",
-                "errors": serializer.errors,
-            },
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        user = authenticate(request, email=data['email'], password=data['password'])
+        if not user:
+            return Response({'detail': 'The email or password is incorrect.'}, status=400)
+        login(request, user)
+        request.session.set_expiry(settings.SESSION_COOKIE_AGE if data['remember_me'] else 0)
+        return Response({'user': UserSerializer(user).data})
 
 
-class LogoutView(APIView):
-    permission_classes = [IsAuthenticated]
+class LogoutView(PublicAuthView):
+    def post(self, request):
+        logout(request)
+        return Response({'detail': 'Signed out.'})
+
+
+class PasswordResetView(PublicAuthView):
+    throttle_classes = [AuthThrottle]
+    rate_limit = (5, 900)
 
     def post(self, request):
+        serializer = EmailSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = User.objects.filter(email__iexact=serializer.validated_data['email'], is_active=True).first()
+        if user and user.has_usable_password():
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = default_token_generator.make_token(user)
+            reset_url = f'{settings.FRONTEND_URL}/reset-password/{uid}/{token}'
+            try:
+                send_mail('Reset your Studio password', f'Reset your password using this one-hour link:\n{reset_url}\n\nIf you did not request this, ignore this message.', settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
+            except (OSError, SMTPException):
+                # Keep response identical for existing and absent accounts; do not log reset secrets.
+                logger.error('Password reset delivery failed. Check the configured email service.')
+        return Response({'detail': 'If an eligible account exists, a reset link has been requested.', 'development_email': settings.EMAIL_BACKEND != 'django.core.mail.backends.smtp.EmailBackend'})
+
+
+class PasswordResetConfirmView(PublicAuthView):
+    throttle_classes = [AuthThrottle]
+    rate_limit = (10, 300)
+
+    def post(self, request):
+        serializer = ResetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         try:
-            request.user.auth_token.delete()
-        except Exception:
-            pass
-        session_logout(request)
-        return Response(
-            {
-                "status": "success",
-                "message": "Logged out successfully.",
-            },
-            status=status.HTTP_200_OK,
-        )
+            uid = urlsafe_base64_decode(data['uid']).decode()
+            if not uid.isdecimal() or len(uid) > 19:
+                raise ValueError
+            with transaction.atomic():
+                user = User.objects.select_for_update().get(pk=uid, is_active=True)
+                if not default_token_generator.check_token(user, data['token']):
+                    raise ValueError
+                serializer = ResetSerializer(data=request.data, context={'user': user})
+                serializer.is_valid(raise_exception=True)
+                user.set_password(data['password'])
+                user.save(update_fields=['password'])
+        except (ValueError, UnicodeDecodeError, OverflowError, User.DoesNotExist):
+            return Response({'detail': 'This reset link is invalid or has expired.'}, status=400)
+        return Response({'detail': 'Password updated. Sign in with your new password.'})
 
 
-class MeView(APIView):
-    permission_classes = [IsAuthenticated]
-
+class ProfileView(PrivateView):
     def get(self, request):
-        serializer = UserSerializer(request.user)
-        return Response(
-            {
-                "status": "success",
-                "user": serializer.data,
-            },
-            status=status.HTTP_200_OK,
-        )
-
-
-class SettingsUpdateView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def put(self, request):
         user = request.user
-        name = request.data.get("name")
-        email = request.data.get("email")
-        current_password = request.data.get("current_password")
-        new_password = request.data.get("new_password")
+        return Response({
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'phone': getattr(user, 'phone', ''),
+            'location': getattr(user, 'location', ''),
+            'professional_title': getattr(user, 'professional_title', ''),
+            'bio': getattr(user, 'bio', ''),
+            'linkedin': getattr(user, 'linkedin', ''),
+            'github': getattr(user, 'github', ''),
+            'portfolio': getattr(user, 'portfolio', ''),
+        })
 
-        if name:
-            user.first_name = name
-        if email:
-            if User.objects.filter(email=email).exclude(pk=user.pk).exists():
-                return Response(
-                    {"status": "error", "message": "Email address is already in use by another account."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            user.email = email
-            user.username = email
-
-        if new_password:
-            if not current_password or not check_password(current_password, user.password):
-                return Response(
-                    {"status": "error", "message": "Current password does not match."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if len(new_password) < 8:
-                return Response(
-                    {"status": "error", "message": "New password must be at least 8 characters."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            user.set_password(new_password)
-
+    def patch(self, request):
+        user = request.user
+        data = request.data
+        user.first_name = data.get('first_name', user.first_name)
+        user.last_name = data.get('last_name', user.last_name)
+        if hasattr(user, 'phone'):
+            user.phone = data.get('phone', user.phone)
+        if hasattr(user, 'location'):
+            user.location = data.get('location', user.location)
+        if hasattr(user, 'professional_title'):
+            user.professional_title = data.get('professional_title', user.professional_title)
+        if hasattr(user, 'bio'):
+            user.bio = data.get('bio', user.bio)
+        if hasattr(user, 'linkedin'):
+            user.linkedin = data.get('linkedin', user.linkedin)
+        if hasattr(user, 'github'):
+            user.github = data.get('github', user.github)
+        if hasattr(user, 'portfolio'):
+            user.portfolio = data.get('portfolio', user.portfolio)
         user.save()
-        if new_password:
-            update_session_auth_hash(request, user)
-        return Response({
-            "status": "success",
-            "message": "Account settings updated successfully.",
-            "user": UserSerializer(user).data,
-        })
+        return Response(self.get(request).data)
 
 
-class ForgotPasswordView(APIView):
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        email = request.data.get("email", "").strip()
-        if not email:
-            return Response(
-                {"status": "error", "message": "Please provide an email address."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        user = User.objects.filter(email=email).first()
-        if user:
-            send_mail(
-                subject="Reset Your Profile Studio Pro Password",
-                message=f"Hello {user.first_name or user.username},\n\nPlease follow this link to reset your password:\nhttp://localhost:5173/reset-password",
-                from_email="noreply@profilestudio.local",
-                recipient_list=[email],
-                fail_silently=True,
-            )
-        # Return success regardless for security / email enumeration prevention
-        return Response({
-            "status": "success",
-            "message": "If an account exists with this email, a reset link has been dispatched.",
-        })
-
-
-class ResetPasswordView(APIView):
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        email = request.data.get("email")
-        new_password = request.data.get("password")
-        if not new_password or len(new_password) < 8:
-            return Response(
-                {"status": "error", "message": "Password must be at least 8 characters long."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if email:
-            user = User.objects.filter(email=email).first()
-            if user:
-                user.set_password(new_password)
-                user.save()
-        return Response({
-            "status": "success",
-            "message": "Password has been successfully updated. You may now log in.",
-        })
-
-
-class ResendVerificationView(APIView):
-    permission_classes = [IsAuthenticated]
-
+class ChangePasswordView(PrivateView):
     def post(self, request):
         user = request.user
-        send_mail(
-            subject="Verify your Profile Studio Pro Account",
-            message=f"Hello {user.first_name},\n\nPlease verify your email by clicking the confirmation link.",
-            from_email="noreply@profilestudio.local",
-            recipient_list=[user.email],
-            fail_silently=True,
-        )
+        current_password = request.data.get('current_password')
+        new_password = request.data.get('new_password')
+        
+        if not current_password or not new_password:
+            return Response({'detail': 'Current password and new password are required.'}, status=400)
+        
+        if not user.check_password(current_password):
+            return Response({'detail': 'Current password is incorrect.'}, status=400)
+        
+        if len(new_password) < 8:
+            return Response({'detail': 'Password must be at least 8 characters.'}, status=400)
+        
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+        return Response({'detail': 'Password changed successfully.'})
+
+
+class PreferencesView(PrivateView):
+    def get(self, request):
+        from .models import UserPreferences
+        prefs, created = UserPreferences.objects.get_or_create(owner=request.user)
         return Response({
-            "status": "success",
-            "message": f"Verification email dispatched to {user.email}.",
+            'theme': prefs.theme,
+            'cv_page_size': prefs.cv_page_size,
+            'region': prefs.region,
+            'date_format': prefs.date_format,
+            'editor_font_size': prefs.editor_font_size,
+            'notifications': prefs.notifications,
         })
+
+    def patch(self, request):
+        from .models import UserPreferences
+        prefs, created = UserPreferences.objects.get_or_create(owner=request.user)
+        data = request.data
+        
+        if 'theme' in data:
+            prefs.theme = data['theme']
+        if 'cv_page_size' in data:
+            prefs.cv_page_size = data['cv_page_size']
+        if 'region' in data:
+            prefs.region = data['region']
+        if 'date_format' in data:
+            prefs.date_format = data['date_format']
+        if 'editor_font_size' in data:
+            prefs.editor_font_size = data['editor_font_size']
+        if 'notifications' in data:
+            prefs.notifications = data['notifications']
+        
+        prefs.save()
+        return Response(self.get(request).data)
+
