@@ -12,7 +12,6 @@ import {
   Circle,
   Code2,
   Database,
-  FileSpreadsheet,
   FolderKanban,
   LayoutDashboard,
   LogOut,

@@ -5,7 +5,6 @@ import {
   CheckSquare,
   Code2,
   Copy,
-  FileSpreadsheet,
   FileText,
   Folder as FolderIcon,
   FolderInput,
